@@ -1,47 +1,47 @@
 """
-DataPilot Phase 3: Streamlit chat with RAG, guardrails, retry loop, and CoT display.
-User question -> RAG context -> AI (reasoning, SQL, explanation, complexity) -> validate -> execute -> show results.
+DataPilot Phase 4: Agentic chat with native tool use.
+User question -> run_agent (while loop with execute_sql_query / search_knowledge_base) -> display tool calls and final answer.
 """
 from pathlib import Path
 
 from dotenv import load_dotenv
 
-# Load .env.local first so OPENAI_API_KEY is available before any OpenAI client is used
+# Load .env.local first so OPENAI_API_KEY is available
 load_dotenv(Path(__file__).resolve().parent / ".env.local")
-
-import sqlite3
 
 import streamlit as st
 
-from logic.ai_client import question_to_sql, question_to_sql_retry
-from logic.guardrails import UnsafeSQLError, validate_sql_safety
+from logic.agent import run_agent
 from logic.rag import ingest_knowledge_base
-from utils.db import get_chinook_path, get_schema
-
-MAX_SQL_RETRIES = 2  # 2 retries = 3 total attempts
 
 
-def _ensure_db_and_schema():
-    """Ensure Chinook exists and return (db_path, schema). Cached to avoid re-run on every interaction."""
-    path = get_chinook_path()
-    schema = get_schema(path)
-    return str(path), schema
-
-
-@st.cache_data
-def _cached_schema():
-    """Cached schema and DB path for the session."""
-    return _ensure_db_and_schema()
-
-
-def _run_query(db_path: str, sql: str):
-    """Execute read-only SQL and return rows as list of dicts. Raises on error."""
-    conn = sqlite3.connect(db_path)
-    conn.row_factory = sqlite3.Row
-    cursor = conn.execute(sql)
-    rows = [dict(row) for row in cursor.fetchall()]
-    conn.close()
-    return rows
+def _build_assistant_block(history: list) -> dict:
+    """From agent message history, build a single assistant block with all tool calls + results and final content."""
+    all_tool_calls = []
+    all_tool_results = []
+    final_content = ""
+    i = 0
+    while i < len(history):
+        msg = history[i]
+        role = msg.get("role")
+        if role == "assistant":
+            if msg.get("tool_calls"):
+                all_tool_calls.extend(msg["tool_calls"])
+                for _ in msg["tool_calls"]:
+                    i += 1
+                    if i < len(history) and history[i].get("role") == "tool":
+                        all_tool_results.append(history[i].get("content", ""))
+                    else:
+                        all_tool_results.append("")
+            else:
+                final_content = msg.get("content") or ""
+        i += 1
+    return {
+        "role": "assistant",
+        "content": final_content,
+        "tool_calls": all_tool_calls,
+        "_tool_results": all_tool_results,
+    }
 
 
 def main():
@@ -56,20 +56,19 @@ def main():
             if msg["role"] == "user":
                 st.markdown(msg["content"])
             else:
-                if msg.get("retrieved_context"):
-                    with st.expander("View Retrieved Context"):
-                        st.markdown(msg["retrieved_context"])
-                if msg.get("reasoning"):
-                    with st.expander("View AI Thought Process"):
-                        st.markdown(msg["reasoning"])
-                if msg.get("complexity"):
-                    st.caption(f"Complexity: **{msg['complexity']}**")
-                if msg.get("explanation"):
-                    st.caption(msg["explanation"])
-                if msg.get("data") is not None:
-                    st.dataframe(msg["data"])
-                if msg.get("error"):
-                    st.error(msg["error"])
+                if msg.get("tool_calls"):
+                    for j, tc in enumerate(msg["tool_calls"]):
+                        tool_name = tc["function"]["name"]
+                        tool_args = tc["function"].get("arguments", "{}")
+                        _results = msg.get("_tool_results") or []
+                        tool_content = _results[j] if j < len(_results) else ""
+                        with st.expander(f"Agent Tool Call: {tool_name}"):
+                            st.caption("Arguments")
+                            st.code(tool_args, language="json")
+                            st.caption("Result")
+                            st.text(tool_content) if len(tool_content) <= 800 else st.text(tool_content[:800] + "\n... (truncated)")
+                if msg.get("content"):
+                    st.markdown(msg["content"])
 
     with st.sidebar:
         st.header("Knowledge Base")
@@ -88,91 +87,34 @@ def main():
 
     with st.chat_message("assistant"):
         try:
-            db_path, schema = _cached_schema()
-        except Exception as e:
-            st.error(f"Database setup failed: {e}")
-            st.session_state.messages.append({"role": "assistant", "error": str(e)})
-            return
-
-        try:
-            result = question_to_sql(prompt, schema)
+            history = run_agent(prompt)
         except Exception as e:
             err_msg = str(e)
             if "api_key" in err_msg.lower() or "authentication" in err_msg.lower():
                 err_msg = f"{err_msg} Ensure OPENAI_API_KEY is set in your environment."
-            st.error(f"Could not get SQL from the model: {err_msg}")
-            st.session_state.messages.append({"role": "assistant", "error": err_msg})
+            st.error(f"Agent error: {err_msg}")
+            st.session_state.messages.append({"role": "assistant", "content": err_msg})
             return
 
-        retrieved_context = result.get("retrieved_context", "")
-        last_sql = result.get("sql", "").strip()
-        last_error = None
-        rows = None
+        block = _build_assistant_block(history)
+        st.session_state.messages.append(block)
 
-        for attempt in range(MAX_SQL_RETRIES + 1):
-            if attempt > 0:
-                try:
-                    result = question_to_sql_retry(prompt, schema, last_sql, last_error)
-                except Exception as e:
-                    last_error = str(e)
-                    if attempt == MAX_SQL_RETRIES:
-                        st.error(f"Could not get valid SQL after {MAX_SQL_RETRIES + 1} attempts. Last error: {last_error}")
-                        st.session_state.messages.append(
-                            {"role": "assistant", "error": last_error}
-                        )
-                        return
-                    continue
-                last_sql = result.get("sql", "").strip()
-
-            try:
-                validate_sql_safety(last_sql)
-                rows = _run_query(db_path, last_sql)
-                break
-            except (UnsafeSQLError, sqlite3.OperationalError, sqlite3.Error) as e:
-                last_error = str(e)
-                if attempt == MAX_SQL_RETRIES:
-                    st.error(f"Query failed after {MAX_SQL_RETRIES + 1} attempts. Last error: {last_error}")
-                    st.session_state.messages.append(
-                        {
-                            "role": "assistant",
-                            "retrieved_context": retrieved_context,
-                            "reasoning": result.get("reasoning", ""),
-                            "explanation": result.get("explanation", ""),
-                            "complexity": result.get("complexity", ""),
-                            "error": last_error,
-                        }
-                    )
-                    return
-                continue
-
-        if rows is not None:
-            reasoning = result.get("reasoning", "")
-            explanation = result.get("explanation", "")
-            complexity = result.get("complexity", "medium")
-
-            if retrieved_context:
-                with st.expander("View Retrieved Context"):
-                    st.markdown(retrieved_context)
-            if reasoning:
-                with st.expander("View AI Thought Process"):
-                    st.markdown(reasoning)
-            if complexity:
-                st.caption(f"Complexity: **{complexity}**")
-            if explanation:
-                st.caption(explanation)
-            if last_sql:
-                st.code(last_sql, language="sql")
-            st.dataframe(rows)
-            st.session_state.messages.append(
-                {
-                    "role": "assistant",
-                    "retrieved_context": retrieved_context,
-                    "reasoning": reasoning,
-                    "explanation": explanation,
-                    "complexity": complexity,
-                    "data": rows,
-                }
-            )
+        if block.get("tool_calls"):
+            for j, tc in enumerate(block["tool_calls"]):
+                tool_name = tc["function"]["name"]
+                tool_args = tc["function"].get("arguments", "{}")
+                _results = block.get("_tool_results") or []
+                tool_content = _results[j] if j < len(_results) else ""
+                with st.expander(f"Agent Tool Call: {tool_name}"):
+                    st.caption("Arguments")
+                    st.code(tool_args, language="json")
+                    st.caption("Result")
+                    if len(tool_content) <= 800:
+                        st.text(tool_content)
+                    else:
+                        st.text(tool_content[:800] + "\n... (truncated)")
+        if block.get("content"):
+            st.markdown(block["content"])
 
 
 if __name__ == "__main__":
