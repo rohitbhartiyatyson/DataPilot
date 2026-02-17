@@ -1,0 +1,22 @@
+---
+description: Global architectural constraints and technology rules for the DataPilot application.
+globs: *.py, *.md
+---
+# DataPilot Development Rules
+
+## Tech Stack Requirements
+- Use Python 3.11+.
+- Use Streamlit for the frontend.
+- Use the official `openai` Python SDK for LLM interactions. 
+- **DO NOT** use LangChain or LlamaIndex unless explicitly instructed to do so in the prompt.
+- Use `sqlite3` for database interactions.
+
+## Streamlit Best Practices
+- Keep UI components and core AI logic separated. Do not write massive monolithic `app.py` files. Create a `logic/` folder for AI API calls.
+- Always use `st.cache_data` for loading datasets or establishing database connections to prevent re-running on every UI interaction.
+- Never use global variables for state management; strictly utilize `st.session_state`.
+
+## AI/LLM Implementation Rules
+- All outputs from the OpenAI SDK must be forced into structured JSON format (e.g. `response_format={"type": "json_object"}`).
+- Graceful degradation: Always wrap LLM API calls and database executions in `try/except` blocks. If an LLM returns invalid JSON, catch the error and display a friendly Streamlit error message.
+- Do not add unnecessary styling, CSS, or complex layout code to the Streamlit app unless requested. Prioritize backend logic and AI architecture over UI aesthetics.
