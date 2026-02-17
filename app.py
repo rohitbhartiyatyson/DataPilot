@@ -1,8 +1,6 @@
 """
-DataPilot Phase 1: Streamlit chat interface.
-User question -> AI (SQL + explanation) -> execute on Chinook -> show results.
-
-Requires OPENAI_API_KEY in the environment or in .env.local for the LLM (OpenAI gpt-4o).
+DataPilot Phase 3: Streamlit chat with RAG, guardrails, retry loop, and CoT display.
+User question -> RAG context -> AI (reasoning, SQL, explanation, complexity) -> validate -> execute -> show results.
 """
 from pathlib import Path
 
@@ -15,8 +13,12 @@ import sqlite3
 
 import streamlit as st
 
-from logic.ai_client import question_to_sql
+from logic.ai_client import question_to_sql, question_to_sql_retry
+from logic.guardrails import UnsafeSQLError, validate_sql_safety
+from logic.rag import ingest_knowledge_base
 from utils.db import get_chinook_path, get_schema
+
+MAX_SQL_RETRIES = 2  # 2 retries = 3 total attempts
 
 
 def _ensure_db_and_schema():
@@ -54,12 +56,29 @@ def main():
             if msg["role"] == "user":
                 st.markdown(msg["content"])
             else:
+                if msg.get("retrieved_context"):
+                    with st.expander("View Retrieved Context"):
+                        st.markdown(msg["retrieved_context"])
+                if msg.get("reasoning"):
+                    with st.expander("View AI Thought Process"):
+                        st.markdown(msg["reasoning"])
+                if msg.get("complexity"):
+                    st.caption(f"Complexity: **{msg['complexity']}**")
                 if msg.get("explanation"):
                     st.caption(msg["explanation"])
                 if msg.get("data") is not None:
                     st.dataframe(msg["data"])
                 if msg.get("error"):
                     st.error(msg["error"])
+
+    with st.sidebar:
+        st.header("Knowledge Base")
+        if st.button("Rebuild Knowledge Base"):
+            try:
+                ingest_knowledge_base()
+                st.success("Knowledge base rebuilt successfully.")
+            except Exception as e:
+                st.error(f"Failed to rebuild: {e}")
 
     prompt = st.chat_input("Ask a question about the Chinook database")
     if not prompt:
@@ -68,8 +87,6 @@ def main():
     st.session_state.messages.append({"role": "user", "content": prompt})
 
     with st.chat_message("assistant"):
-        db_path = None
-        schema = None
         try:
             db_path, schema = _cached_schema()
         except Exception as e:
@@ -87,24 +104,74 @@ def main():
             st.session_state.messages.append({"role": "assistant", "error": err_msg})
             return
 
-        sql = result.get("sql", "").strip()
-        explanation = result.get("explanation", "")
+        retrieved_context = result.get("retrieved_context", "")
+        last_sql = result.get("sql", "").strip()
+        last_error = None
+        rows = None
 
-        if explanation:
-            st.caption(explanation)
-        if sql:
-            st.code(sql, language="sql")
+        for attempt in range(MAX_SQL_RETRIES + 1):
+            if attempt > 0:
+                try:
+                    result = question_to_sql_retry(prompt, schema, last_sql, last_error)
+                except Exception as e:
+                    last_error = str(e)
+                    if attempt == MAX_SQL_RETRIES:
+                        st.error(f"Could not get valid SQL after {MAX_SQL_RETRIES + 1} attempts. Last error: {last_error}")
+                        st.session_state.messages.append(
+                            {"role": "assistant", "error": last_error}
+                        )
+                        return
+                    continue
+                last_sql = result.get("sql", "").strip()
 
-        try:
-            rows = _run_query(db_path, sql)
+            try:
+                validate_sql_safety(last_sql)
+                rows = _run_query(db_path, last_sql)
+                break
+            except (UnsafeSQLError, sqlite3.OperationalError, sqlite3.Error) as e:
+                last_error = str(e)
+                if attempt == MAX_SQL_RETRIES:
+                    st.error(f"Query failed after {MAX_SQL_RETRIES + 1} attempts. Last error: {last_error}")
+                    st.session_state.messages.append(
+                        {
+                            "role": "assistant",
+                            "retrieved_context": retrieved_context,
+                            "reasoning": result.get("reasoning", ""),
+                            "explanation": result.get("explanation", ""),
+                            "complexity": result.get("complexity", ""),
+                            "error": last_error,
+                        }
+                    )
+                    return
+                continue
+
+        if rows is not None:
+            reasoning = result.get("reasoning", "")
+            explanation = result.get("explanation", "")
+            complexity = result.get("complexity", "medium")
+
+            if retrieved_context:
+                with st.expander("View Retrieved Context"):
+                    st.markdown(retrieved_context)
+            if reasoning:
+                with st.expander("View AI Thought Process"):
+                    st.markdown(reasoning)
+            if complexity:
+                st.caption(f"Complexity: **{complexity}**")
+            if explanation:
+                st.caption(explanation)
+            if last_sql:
+                st.code(last_sql, language="sql")
             st.dataframe(rows)
             st.session_state.messages.append(
-                {"role": "assistant", "explanation": explanation, "data": rows}
-            )
-        except sqlite3.Error as e:
-            st.error(f"SQL execution failed: {e}")
-            st.session_state.messages.append(
-                {"role": "assistant", "explanation": explanation, "error": str(e)}
+                {
+                    "role": "assistant",
+                    "retrieved_context": retrieved_context,
+                    "reasoning": reasoning,
+                    "explanation": explanation,
+                    "complexity": complexity,
+                    "data": rows,
+                }
             )
 
 

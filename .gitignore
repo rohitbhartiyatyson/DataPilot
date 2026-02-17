@@ -21,6 +21,9 @@ venv/
 chinook.db
 _chinook_temp.sql
 
+# ChromaDB (RAG vector store)
+chroma_db/
+
 # IDE and OS
 .idea/
 .vscode/

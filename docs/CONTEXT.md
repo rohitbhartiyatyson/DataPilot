@@ -1,14 +1,16 @@
 # DataPilot: Active State Context
 
 ## Current Status
-* **Active Phase:** Phase 1 - Foundation
-* **Next Milestone:** Establish a basic Streamlit UI that successfully queries the Chinook database via OpenAI gpt-4o.
+* **Active Phase:** Phase 4 - Agentic AI (Tool Use & Multi-Step Reasoning)
+* **Next Milestone:** Refactor the linear AI logic into a ReAct agent loop using OpenAI's native function calling.
 
-## Project Structure
-* `docs/` - Contains all overarching project vision, architecture, and phase roadmaps.
-* `app.py` - (To be created) The main Streamlit entry point.
-* `chinook.db` - (To be downloaded) The sample SQLite database.
+## Project Structure Updates
+* `app.py` - Main UI.
+* `logic/guardrails.py` - SQL validation.
+* `logic/rag.py` - ChromaDB ingestion and retrieval.
+* **NEW:** `logic/tools.py` - Python functions formatted as OpenAI tools.
+* **NEW:** `logic/agent.py` - The `while` loop orchestrating the ReAct pattern (replaces `ai_client.py`).
 
 ## Notes for Cursor
-* Read `docs/01_project_vision.md` and `docs/03_phases_and_roadmap.md` if you need a refresher on the ultimate goal of the project.
-* Strictly adhere to the `.cursorrules` file regarding the use of the OpenAI SDK over LangChain.
+* Strictly adhere to `.cursorrules`.
+* We are using pure Python `while` loops and the `openai` SDK's native `tools` parameter for this phase. Do not introduce LangChain or LangGraph yet.
