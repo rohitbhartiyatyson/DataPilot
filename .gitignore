@@ -18,7 +18,7 @@ venv/
 .streamlit/secrets.toml
 
 # Database (re-downloaded on first run)
-chinook.db
+
 _chinook_temp.sql
 
 # ChromaDB (RAG vector store)

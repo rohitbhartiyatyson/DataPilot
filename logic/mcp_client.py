@@ -1,23 +1,25 @@
 """
 MCP client: connect to the SQLite MCP server as subprocess, list tools, and call tools.
 Uses mcp.client.stdio.stdio_client and ClientSession; provides sync wrappers for use from Streamlit.
+Uses sys.executable and absolute paths for Streamlit Cloud compatibility.
 """
-import asyncio
-from pathlib import Path
+import os
+import sys
 
 import anyio
 from mcp.client.session import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-SERVER_SCRIPT = PROJECT_ROOT / "mcp_server" / "sqlite_server.py"
+# Resolve project root and server script as absolute paths (bulletproof for Streamlit Cloud)
+_BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_SERVER_SCRIPT = os.path.join(_BASE_DIR, "mcp_server", "sqlite_server.py")
 
 
 def _server_params() -> StdioServerParameters:
     return StdioServerParameters(
-        command="python",
-        args=[str(SERVER_SCRIPT)],
-        cwd=str(PROJECT_ROOT),
+        command=sys.executable,
+        args=[_SERVER_SCRIPT],
+        cwd=_BASE_DIR,
     )
 
 
