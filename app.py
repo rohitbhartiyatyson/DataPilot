@@ -1,6 +1,6 @@
 """
-DataPilot Phase 6/7: LangGraph multi-agent chat with memory (thread-scoped).
-User question -> run_multi_agent (StateGraph + MemorySaver) -> display tool messages in expanders, final AIMessage as markdown.
+DataPilot Phase 6/7/8/9: LangGraph multi-agent chat with memory and human-in-the-loop.
+On tool execution, graph pauses (interrupt_before tools); user can Approve or Reject.
 """
 import asyncio
 import uuid
@@ -14,7 +14,7 @@ load_dotenv(Path(__file__).resolve().parent / ".env.local")
 import streamlit as st
 from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 
-from logic.graph import run_multi_agent
+from logic.graph import get_compiled_app, get_state, run_multi_agent
 from logic.rag import ingest_knowledge_base
 
 
@@ -43,6 +43,53 @@ def main():
         st.session_state.thread_id = str(uuid.uuid4())
     if "messages" not in st.session_state:
         st.session_state.messages = []
+    if "pending_approval" not in st.session_state:
+        st.session_state.pending_approval = False
+    if "pending_config" not in st.session_state:
+        st.session_state.pending_config = None
+
+    # Human-in-the-loop: show Approve/Reject when graph is paused before a tool run
+    if st.session_state.pending_approval and st.session_state.pending_config:
+        config = st.session_state.pending_config
+        snapshot = get_state(config)
+        values = getattr(snapshot, "values", {}) or {}
+        messages = values.get("messages", [])
+        last_msg = messages[-1] if messages else None
+        tool_name = ""
+        tool_args = ""
+        if last_msg and getattr(last_msg, "type", "") == "ai" and getattr(last_msg, "tool_calls", None) and last_msg.tool_calls:
+            tc = last_msg.tool_calls[0]
+            tool_name = tc.get("name", "tool") if isinstance(tc, dict) else getattr(tc, "name", "tool")
+            args = tc.get("args", {}) if isinstance(tc, dict) else getattr(tc, "args", {})
+            tool_args = str(args) if args else ""
+
+        st.warning("The agent wants to execute a database query. Do you approve?")
+        st.info("Approve or Reject before sending a new message.")
+        st.markdown(f"**Tool:** `{tool_name}`")
+        st.markdown("**Arguments:**")
+        st.code(tool_args, language="json")
+
+        col1, col2 = st.columns(2)
+        with col1:
+            if st.button("Approve"):
+                try:
+                    app = get_compiled_app()
+                    result = asyncio.run(app.ainvoke(None, config))
+                    graph_messages = result.get("messages", [])
+                    st.session_state.pending_approval = False
+                    st.session_state.pending_config = None
+                    st.session_state.messages.append({"role": "assistant", "graph_messages": graph_messages})
+                    st.rerun()
+                except Exception as e:
+                    st.error(str(e))
+        with col2:
+            if st.button("Reject"):
+                st.session_state.pending_approval = False
+                st.session_state.pending_config = None
+                st.session_state.thread_id = str(uuid.uuid4())
+                st.session_state.messages.append({"role": "assistant", "content": "Query execution was rejected."})
+                st.rerun()
+        return
 
     for msg in st.session_state.messages:
         with st.chat_message(msg["role"]):
@@ -70,6 +117,20 @@ def main():
             st.rerun()
 
     if prompt := st.chat_input("Ask DataPilot..."):
+        config = {"configurable": {"thread_id": st.session_state.thread_id}}
+        # If the graph is already paused (e.g. before tools), show approval UI instead of accepting new input.
+        # Otherwise we'd load a checkpoint with AIMessage+tool_calls but no ToolMessages and hit an API error.
+        try:
+            snapshot = get_state(config)
+            next_nodes = getattr(snapshot, "next", ()) or ()
+            if next_nodes:
+                st.session_state.pending_approval = True
+                st.session_state.pending_config = config
+                st.rerun()
+                return
+        except Exception:
+            pass
+
         st.session_state.messages.append({"role": "user", "content": prompt})
 
         with st.chat_message("user"):
@@ -84,6 +145,14 @@ def main():
                     err_msg = f"{err_msg} Ensure OPENAI_API_KEY is set in your environment."
                 st.error(f"Agent error: {err_msg}")
                 st.session_state.messages.append({"role": "assistant", "content": err_msg})
+                return
+
+            snapshot = get_state(config)
+            next_nodes = getattr(snapshot, "next", ()) or ()
+            if next_nodes:
+                st.session_state.pending_approval = True
+                st.session_state.pending_config = config
+                st.rerun()
                 return
 
             graph_messages = final_state.get("messages", [])

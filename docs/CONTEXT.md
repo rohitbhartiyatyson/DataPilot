@@ -1,15 +1,9 @@
 # DataPilot: Active State Context
 
 ## Current Status
-* **Active Phase:** Phase 8 - Evals & Cost-Optimized Routing (implemented)
-* **Next Milestone:** Optional (streaming, durable checkpointer).
+* **Active Phase:** Phase 9 - Human-in-the-Loop (implemented)
+* **Next Milestone:** Optional (e.g. inject ToolMessage on Reject and resume).
 
 ## Project Structure Updates
-* `app.py` - Main UI; "View Internal Agent State" expander shows Router decision (simple/complex) when present.
-* `logic/graph.py` - Entry is Router (gpt-4o-mini, structured output); routes "simple" -> Analyst, "complex" -> Data Engineer (gpt-4o). State includes optional `router_decision`. `run_multi_agent` returns full state dict (messages + router_decision).
-* `tests/eval_suite.py` - Eval cases (question + expected_concept); async run_evals() with unique thread_id per case, [PASS]/[FAIL], time, accuracy. Run: `python tests/eval_suite.py` from project root.
-* `logic/mcp_client.py`, `logic/rag.py` - Unchanged.
-
-## Notes for Cursor
-* Strictly adhere to `.cursorrules`.
-* Router uses `with_structured_output(QueryClassification)` (Literal["simple", "complex"]). Data Engineer uses gpt-4o for heavy tasks.
+* `app.py` - After each graph run, calls `get_state(config)`; if `state.next` is not empty (paused before tools), sets `pending_approval` and shows warning + tool name/args + Approve/Reject. Approve: `ainvoke(None, config)` then append result. Reject: clear pending, new thread_id, append "Query execution was rejected."
+* `logic/graph.py` - Compiled with `interrupt_before=["tools"]`. Exposes `get_compiled_app()`, `get_state(config)` for UI to inspect and resume.

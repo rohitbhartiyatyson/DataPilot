@@ -127,12 +127,22 @@ def _build_graph() -> StateGraph:
 
 
 _memory = MemorySaver()
-_compiled_app = _build_graph().compile(checkpointer=_memory)
+_compiled_app = _build_graph().compile(checkpointer=_memory, interrupt_before=["tools"])
 
 
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
+
+def get_compiled_app():
+    """Return the compiled graph (for get_state, update_state, ainvoke from UI)."""
+    return _compiled_app
+
+
+def get_state(config: dict):
+    """Return current state snapshot (has .values and .next) for the given thread config."""
+    return _compiled_app.get_state(config)
+
 
 async def run_multi_agent(question: str, thread_id: str) -> dict:
     """
