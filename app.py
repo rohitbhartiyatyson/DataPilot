@@ -1,7 +1,8 @@
 """
-DataPilot Phase 4: Agentic chat with native tool use.
-User question -> run_agent (while loop with execute_sql_query / search_knowledge_base) -> display tool calls and final answer.
+DataPilot Phase 6: LangGraph multi-agent chat.
+User question -> run_multi_agent (StateGraph: Data Engineer + Analyst) -> display tool messages in expanders, final AIMessage as markdown.
 """
+import asyncio
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -10,38 +11,27 @@ from dotenv import load_dotenv
 load_dotenv(Path(__file__).resolve().parent / ".env.local")
 
 import streamlit as st
+from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 
-from logic.agent import run_agent
+from logic.graph import run_multi_agent
 from logic.rag import ingest_knowledge_base
 
 
-def _build_assistant_block(history: list) -> dict:
-    """From agent message history, build a single assistant block with all tool calls + results and final content."""
-    all_tool_calls = []
-    all_tool_results = []
-    final_content = ""
-    i = 0
-    while i < len(history):
-        msg = history[i]
-        role = msg.get("role")
-        if role == "assistant":
-            if msg.get("tool_calls"):
-                all_tool_calls.extend(msg["tool_calls"])
-                for _ in msg["tool_calls"]:
-                    i += 1
-                    if i < len(history) and history[i].get("role") == "tool":
-                        all_tool_results.append(history[i].get("content", ""))
-                    else:
-                        all_tool_results.append("")
-            else:
-                final_content = msg.get("content") or ""
-        i += 1
-    return {
-        "role": "assistant",
-        "content": final_content,
-        "tool_calls": all_tool_calls,
-        "_tool_results": all_tool_results,
-    }
+def _render_graph_messages(graph_messages: list[BaseMessage]) -> None:
+    """Render LangGraph result: ToolMessage in expanders, last AIMessage as main markdown."""
+    if not graph_messages:
+        return
+    last_ai_content = ""
+    for msg in graph_messages:
+        if isinstance(msg, ToolMessage):
+            name = getattr(msg, "name", "tool")
+            content = msg.content if isinstance(msg.content, str) else str(msg.content)
+            with st.expander(f"Tool: {name}"):
+                st.text(content[:2000] + ("..." if len(content) > 2000 else ""))
+        elif isinstance(msg, AIMessage):
+            last_ai_content = msg.content if isinstance(msg.content, str) else str(msg.content or "")
+    if last_ai_content:
+        st.markdown(last_ai_content)
 
 
 def main():
@@ -56,19 +46,11 @@ def main():
             if msg["role"] == "user":
                 st.markdown(msg["content"])
             else:
-                if msg.get("tool_calls"):
-                    for j, tc in enumerate(msg["tool_calls"]):
-                        tool_name = tc["function"]["name"]
-                        tool_args = tc["function"].get("arguments", "{}")
-                        _results = msg.get("_tool_results") or []
-                        tool_content = _results[j] if j < len(_results) else ""
-                        with st.expander(f"Agent Tool Call: {tool_name}"):
-                            st.caption("Arguments")
-                            st.code(tool_args, language="json")
-                            st.caption("Result")
-                            st.text(tool_content) if len(tool_content) <= 800 else st.text(tool_content[:800] + "\n... (truncated)")
-                if msg.get("content"):
-                    st.markdown(msg["content"])
+                if "graph_messages" in msg:
+                    _render_graph_messages(msg["graph_messages"])
+                else:
+                    if msg.get("content"):
+                        st.markdown(msg["content"])
 
     with st.sidebar:
         st.header("Knowledge Base")
@@ -79,42 +61,55 @@ def main():
             except Exception as e:
                 st.error(f"Failed to rebuild: {e}")
 
-    prompt = st.chat_input("Ask a question about the Chinook database")
-    if not prompt:
-        return
+    if prompt := st.chat_input("Ask DataPilot..."):
+        st.session_state.messages.append({"role": "user", "content": prompt})
 
-    st.session_state.messages.append({"role": "user", "content": prompt})
+        with st.chat_message("user"):
+            st.markdown(prompt)
 
-    with st.chat_message("assistant"):
-        try:
-            history = run_agent(prompt)
-        except Exception as e:
-            err_msg = str(e)
-            if "api_key" in err_msg.lower() or "authentication" in err_msg.lower():
-                err_msg = f"{err_msg} Ensure OPENAI_API_KEY is set in your environment."
-            st.error(f"Agent error: {err_msg}")
-            st.session_state.messages.append({"role": "assistant", "content": err_msg})
-            return
+        with st.spinner("Agents are working..."):
+            try:
+                graph_messages = asyncio.run(run_multi_agent(prompt))
+            except Exception as e:
+                err_msg = str(e)
+                if "api_key" in err_msg.lower() or "authentication" in err_msg.lower():
+                    err_msg = f"{err_msg} Ensure OPENAI_API_KEY is set in your environment."
+                st.error(f"Agent error: {err_msg}")
+                st.session_state.messages.append({"role": "assistant", "content": err_msg})
+                return
 
-        block = _build_assistant_block(history)
-        st.session_state.messages.append(block)
+            final_state = {"messages": graph_messages}
 
-        if block.get("tool_calls"):
-            for j, tc in enumerate(block["tool_calls"]):
-                tool_name = tc["function"]["name"]
-                tool_args = tc["function"].get("arguments", "{}")
-                _results = block.get("_tool_results") or []
-                tool_content = _results[j] if j < len(_results) else ""
-                with st.expander(f"Agent Tool Call: {tool_name}"):
-                    st.caption("Arguments")
-                    st.code(tool_args, language="json")
-                    st.caption("Result")
-                    if len(tool_content) <= 800:
-                        st.text(tool_content)
-                    else:
-                        st.text(tool_content[:800] + "\n... (truncated)")
-        if block.get("content"):
-            st.markdown(block["content"])
+            # OPENING THE BLACK BOX: View the exact agent handoff
+            with st.expander("🔍 View Internal Agent State (The Handoff)"):
+                for i, msg in enumerate(final_state["messages"]):
+                    # Data Engineer decided to use a tool
+                    if getattr(msg, "type", "") == "ai" and getattr(msg, "tool_calls", None) and msg.tool_calls:
+                        name = msg.tool_calls[0].get("name", "tool") if isinstance(msg.tool_calls[0], dict) else getattr(msg.tool_calls[0], "name", "tool")
+                        st.markdown(f"**Data Engineer (Thinking):** Decided to use tool `{name}`")
+
+                    # Data Engineer outputting raw data (AI message, no tool calls, not last)
+                    elif getattr(msg, "type", "") == "ai" and not (getattr(msg, "tool_calls", None) and msg.tool_calls) and i < len(final_state["messages"]) - 1:
+                        content = msg.content if isinstance(msg.content, str) else str(msg.content or "")
+                        st.markdown(f"**Data Engineer (Raw Output):** `{content[:200]}{'...' if len(content) > 200 else ''}`")
+
+                    # Tool responses
+                    elif getattr(msg, "type", "") == "tool":
+                        content = msg.content if isinstance(msg.content, str) else str(msg.content or "")
+                        st.markdown(f"**Database Result:** `{content[:150]}...` (truncated)")
+
+                    # Final message (Analyst)
+                    elif i == len(final_state["messages"]) - 1:
+                        content = msg.content if isinstance(msg.content, str) else str(msg.content or "")
+                        st.markdown(f"**Analyst (Final Polish):** `{content}`")
+
+            # Display the final polished answer in the main chat
+            final_answer = final_state["messages"][-1].content if final_state["messages"] else ""
+            if not isinstance(final_answer, str):
+                final_answer = str(final_answer or "")
+            st.session_state.messages.append({"role": "assistant", "graph_messages": graph_messages})
+            with st.chat_message("assistant"):
+                st.markdown(final_answer)
 
 
 if __name__ == "__main__":
