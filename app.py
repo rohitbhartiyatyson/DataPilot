@@ -77,7 +77,7 @@ def main():
 
         with st.spinner("Agents are working..."):
             try:
-                graph_messages = asyncio.run(run_multi_agent(prompt, st.session_state.thread_id))
+                final_state = asyncio.run(run_multi_agent(prompt, st.session_state.thread_id))
             except Exception as e:
                 err_msg = str(e)
                 if "api_key" in err_msg.lower() or "authentication" in err_msg.lower():
@@ -86,18 +86,21 @@ def main():
                 st.session_state.messages.append({"role": "assistant", "content": err_msg})
                 return
 
-            final_state = {"messages": graph_messages}
+            graph_messages = final_state.get("messages", [])
 
-            # OPENING THE BLACK BOX: View the exact agent handoff
+            # OPENING THE BLACK BOX: View the exact agent handoff (including Router decision)
             with st.expander("🔍 View Internal Agent State (The Handoff)"):
-                for i, msg in enumerate(final_state["messages"]):
+                router_decision = final_state.get("router_decision")
+                if router_decision:
+                    st.markdown(f"**Router:** Classified query as `{router_decision}` (simple = no DB/RAG, complex = data extraction).")
+                for i, msg in enumerate(graph_messages):
                     # Data Engineer decided to use a tool
                     if getattr(msg, "type", "") == "ai" and getattr(msg, "tool_calls", None) and msg.tool_calls:
                         name = msg.tool_calls[0].get("name", "tool") if isinstance(msg.tool_calls[0], dict) else getattr(msg.tool_calls[0], "name", "tool")
                         st.markdown(f"**Data Engineer (Thinking):** Decided to use tool `{name}`")
 
                     # Data Engineer outputting raw data (AI message, no tool calls, not last)
-                    elif getattr(msg, "type", "") == "ai" and not (getattr(msg, "tool_calls", None) and msg.tool_calls) and i < len(final_state["messages"]) - 1:
+                    elif getattr(msg, "type", "") == "ai" and not (getattr(msg, "tool_calls", None) and msg.tool_calls) and i < len(graph_messages) - 1:
                         content = msg.content if isinstance(msg.content, str) else str(msg.content or "")
                         st.markdown(f"**Data Engineer (Raw Output):** `{content[:200]}{'...' if len(content) > 200 else ''}`")
 
@@ -107,12 +110,12 @@ def main():
                         st.markdown(f"**Database Result:** `{content[:150]}...` (truncated)")
 
                     # Final message (Analyst)
-                    elif i == len(final_state["messages"]) - 1:
+                    elif i == len(graph_messages) - 1:
                         content = msg.content if isinstance(msg.content, str) else str(msg.content or "")
                         st.markdown(f"**Analyst (Final Polish):** `{content}`")
 
             # Display the final polished answer in the main chat
-            final_answer = final_state["messages"][-1].content if final_state["messages"] else ""
+            final_answer = graph_messages[-1].content if graph_messages else ""
             if not isinstance(final_answer, str):
                 final_answer = str(final_answer or "")
             st.session_state.messages.append({"role": "assistant", "graph_messages": graph_messages})

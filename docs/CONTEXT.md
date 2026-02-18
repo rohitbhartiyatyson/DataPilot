@@ -1,15 +1,15 @@
 # DataPilot: Active State Context
 
 ## Current Status
-* **Active Phase:** Phase 7 - Memory & Personalization (implemented)
-* **Next Milestone:** Optional (e.g. durable checkpointer, streaming).
+* **Active Phase:** Phase 8 - Evals & Cost-Optimized Routing (implemented)
+* **Next Milestone:** Optional (streaming, durable checkpointer).
 
 ## Project Structure Updates
-* `app.py` - Main UI; initializes `st.session_state.thread_id` (uuid4), passes it to `run_multi_agent(question, thread_id)`; sidebar has "Clear Memory" (new thread_id + clear messages).
-* `logic/graph.py` - LangGraph with `MemorySaver()` checkpointer; `run_multi_agent(question, thread_id)` uses `config={"configurable": {"thread_id": thread_id}}` on `ainvoke`. Analyst prompt updated to use conversation history for follow-ups.
-* `logic/mcp_client.py` - Unchanged.
-* `logic/rag.py` - Unchanged.
+* `app.py` - Main UI; "View Internal Agent State" expander shows Router decision (simple/complex) when present.
+* `logic/graph.py` - Entry is Router (gpt-4o-mini, structured output); routes "simple" -> Analyst, "complex" -> Data Engineer (gpt-4o). State includes optional `router_decision`. `run_multi_agent` returns full state dict (messages + router_decision).
+* `tests/eval_suite.py` - Eval cases (question + expected_concept); async run_evals() with unique thread_id per case, [PASS]/[FAIL], time, accuracy. Run: `python tests/eval_suite.py` from project root.
+* `logic/mcp_client.py`, `logic/rag.py` - Unchanged.
 
 ## Notes for Cursor
 * Strictly adhere to `.cursorrules`.
-* Memory is per-thread via `langgraph.checkpoint.memory.MemorySaver`; thread_id is session-based unless user clicks "Clear Memory".
+* Router uses `with_structured_output(QueryClassification)` (Literal["simple", "complex"]). Data Engineer uses gpt-4o for heavy tasks.
