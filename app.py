@@ -1,8 +1,9 @@
 """
-DataPilot Phase 6: LangGraph multi-agent chat.
-User question -> run_multi_agent (StateGraph: Data Engineer + Analyst) -> display tool messages in expanders, final AIMessage as markdown.
+DataPilot Phase 6/7: LangGraph multi-agent chat with memory (thread-scoped).
+User question -> run_multi_agent (StateGraph + MemorySaver) -> display tool messages in expanders, final AIMessage as markdown.
 """
 import asyncio
+import uuid
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -38,6 +39,8 @@ def main():
     st.set_page_config(page_title="DataPilot", layout="centered")
     st.title("DataPilot")
 
+    if "thread_id" not in st.session_state:
+        st.session_state.thread_id = str(uuid.uuid4())
     if "messages" not in st.session_state:
         st.session_state.messages = []
 
@@ -60,6 +63,11 @@ def main():
                 st.success("Knowledge base rebuilt successfully.")
             except Exception as e:
                 st.error(f"Failed to rebuild: {e}")
+        st.header("Memory")
+        if st.button("Clear Memory"):
+            st.session_state.thread_id = str(uuid.uuid4())
+            st.session_state.messages = []
+            st.rerun()
 
     if prompt := st.chat_input("Ask DataPilot..."):
         st.session_state.messages.append({"role": "user", "content": prompt})
@@ -69,7 +77,7 @@ def main():
 
         with st.spinner("Agents are working..."):
             try:
-                graph_messages = asyncio.run(run_multi_agent(prompt))
+                graph_messages = asyncio.run(run_multi_agent(prompt, st.session_state.thread_id))
             except Exception as e:
                 err_msg = str(e)
                 if "api_key" in err_msg.lower() or "authentication" in err_msg.lower():

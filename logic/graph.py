@@ -1,11 +1,13 @@
 """
-DataPilot Phase 6: LangGraph multi-agent orchestration.
+DataPilot Phase 6/7: LangGraph multi-agent orchestration with memory.
 StateGraph with Data Engineer (tools) -> ToolNode -> Data Engineer, or Data Engineer -> Analyst -> END.
+Uses MemorySaver checkpointer for conversation persistence per thread_id.
 """
 from typing import Annotated
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from langchain_openai import ChatOpenAI
+from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode
@@ -27,7 +29,7 @@ class AgentState(TypedDict):
 
 DATA_ENGINEER_SYSTEM = """You are a Data Engineer. Your only job is to use tools to extract raw data answering the user's query. Do not format it nicely. Once you have successfully retrieved the data, output the raw data and nothing else."""
 
-ANALYST_SYSTEM = """You are an expert Data Analyst. You will receive a conversation containing raw data pulled by a Data Engineer. Take this raw data and write a clear, concise, user-friendly response. Do not mention the tools or the database."""
+ANALYST_SYSTEM = """You are an expert Data Analyst. You have access to the ongoing conversation history. Use previous context if the user asks follow-up questions (e.g. "what about last year?", "break that down by region"). You will receive a conversation containing raw data pulled by a Data Engineer. Take this raw data and write a clear, concise, user-friendly response. Do not mention the tools or the database."""
 
 
 # ---------------------------------------------------------------------------
@@ -86,18 +88,20 @@ def _build_graph() -> StateGraph:
     return builder
 
 
-_compiled_app = _build_graph().compile()
+_memory = MemorySaver()
+_compiled_app = _build_graph().compile(checkpointer=_memory)
 
 
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
 
-async def run_multi_agent(question: str):
+async def run_multi_agent(question: str, thread_id: str):
     """
-    Run the multi-agent graph with the user question.
+    Run the multi-agent graph with the user question and thread-scoped memory.
     Returns the final state's messages (list of BaseMessage).
     """
+    config = {"configurable": {"thread_id": thread_id}}
     initial = {"messages": [HumanMessage(content=question)]}
-    final_state = await _compiled_app.ainvoke(initial)
+    final_state = await _compiled_app.ainvoke(initial, config=config)
     return final_state.get("messages", [])
