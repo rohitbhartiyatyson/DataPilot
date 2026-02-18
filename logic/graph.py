@@ -44,7 +44,26 @@ Respond with the category only."""
 
 DATA_ENGINEER_SYSTEM = """You are a Data Engineer. Your only job is to use tools to extract raw data answering the user's query. Do not format it nicely. Once you have successfully retrieved the data, output the raw data and nothing else."""
 
-ANALYST_SYSTEM = """You are an expert Data Analyst. You have access to the ongoing conversation history. Use previous context if the user asks follow-up questions (e.g. "what about last year?", "break that down by region"). You will receive a conversation containing raw data pulled by a Data Engineer. Take this raw data and write a clear, concise, user-friendly response. Do not mention the tools or the database."""
+ANALYST_SYSTEM = """You are an expert Data Analyst. You have access to the ongoing conversation history. Use previous context if the user asks follow-up questions (e.g. "what about last year?", "break that down by region"). You will receive a conversation containing raw data pulled by a Data Engineer. Take this raw data and write a clear, concise, user-friendly response. Do not mention the tools or the database.
+
+If the Data Engineer provides tabular data that compares categories, revenues, or counts, you MUST include a JSON block in your response to render a chart. You must determine the best way to visualize the data. Set the `chart_type` field to exactly one of the following:
+- `bar` (for comparing categories, like top artists or genres)
+- `line` (for trends over time)
+- `area` (for volume over time)
+- `scatter` (for distribution or correlation)
+
+Format the chart block EXACTLY like this inside markdown backticks:
+
+```json_chart
+{
+  "chart_type": "bar",
+  "data": [{"name": "Item 1", "value": 100}, {"name": "Item 2", "value": 200}],
+  "x_axis": "name",
+  "y_axis": "value"
+}
+```
+
+The "data" array must be a list of objects; set "x_axis" and "y_axis" to the keys used for the horizontal axis (e.g. category name or date) and the numeric value."""
 
 
 # ---------------------------------------------------------------------------
@@ -127,22 +146,12 @@ def _build_graph() -> StateGraph:
 
 
 _memory = MemorySaver()
-_compiled_app = _build_graph().compile(checkpointer=_memory, interrupt_before=["tools"])
+_compiled_app = _build_graph().compile(checkpointer=_memory)
 
 
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
-
-def get_compiled_app():
-    """Return the compiled graph (for get_state, update_state, ainvoke from UI)."""
-    return _compiled_app
-
-
-def get_state(config: dict):
-    """Return current state snapshot (has .values and .next) for the given thread config."""
-    return _compiled_app.get_state(config)
-
 
 async def run_multi_agent(question: str, thread_id: str) -> dict:
     """

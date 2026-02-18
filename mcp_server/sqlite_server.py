@@ -3,18 +3,18 @@ MCP server exposing read-only SQL execution against Chinook (chinook.db in proje
 Used by DataPilot agent via MCP client; validates SQL with guardrails before execution.
 """
 import json
+import os
 import sqlite3
 import sys
-from pathlib import Path
 
-# Ensure project root is on path (subprocess may not have cwd as sys.path[0])
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
+# Resolve project root from this file (mcp_server/sqlite_server.py) so we never create a blank DB in cwd
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DB_PATH = os.path.join(BASE_DIR, "chinook.db")
+
+if BASE_DIR not in sys.path:
+    sys.path.insert(0, BASE_DIR)
 
 from mcp.server.fastmcp import FastMCP
-
-CHINOOK_PATH = PROJECT_ROOT / "chinook.db"
 from logic.guardrails import UnsafeSQLError, validate_sql_safety
 
 mcp = FastMCP("DataPilot SQLite", json_response=True)
@@ -36,7 +36,7 @@ def execute_sql_query(sql: str) -> str:
     except UnsafeSQLError as e:
         return f"Error (validation): {e!s}"
     try:
-        conn = sqlite3.connect(str(CHINOOK_PATH))
+        conn = sqlite3.connect(DB_PATH)
         conn.row_factory = sqlite3.Row
         cursor = conn.execute(sql)
         rows = [dict(row) for row in cursor.fetchall()]
